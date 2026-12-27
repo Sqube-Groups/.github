@@ -51,7 +51,8 @@ jobs:
           fi
           live="$RUNNER_TEMP/live"
           git clone -q --depth 1 --branch live "$origin" "$live" 2>/dev/null || git init -q -b live "$live"
-          rsync -a --delete --exclude=/.git "$RUNNER_TEMP/files/" "$live/"
+          # By content: files of the same size and second would look unchanged
+          rsync -a --checksum --delete --exclude=/.git "$RUNNER_TEMP/files/" "$live/"
           cd "$live"; git add -A --force
           if git diff --cached --quiet; then echo "Already released"; exit 0; fi
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Release $GITHUB_SHA"
