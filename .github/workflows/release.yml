@@ -1,0 +1,77 @@
+# Puts a tested commit on the branch "live". The server looks there every minute, so GitHub needs no key to the server.
+# The second way sends the same files over SSH. A project uses it when its variable DEPLOY_WAY is "ssh".
+name: Release
+
+on:
+  workflow_call:
+    inputs:
+      app: {type: string, required: true}
+      paths: {type: string, default: "", description: Folders and files that the server needs}
+      artifact: {type: string, default: "", description: Or the name of a finished build}
+    secrets:
+      DEPLOY_SSH_KEY: {required: false}
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {contents: write}
+    env:
+      APP: ${{ inputs.app }}
+      PATHS: ${{ inputs.paths }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - if: inputs.artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {name: "${{ inputs.artifact }}", path: "${{ runner.temp }}/files"}
+      - name: Collect the files
+        run: |
+          files="$RUNNER_TEMP/files"; mkdir -p "$files"
+          if [ -n "$PATHS" ]; then
+            read -ra paths <<< "$PATHS"
+            git archive HEAD "${paths[@]}" | tar -xf - -C "$files"
+          fi
+          test -n "$(ls -A "$files")"
+          echo "$GITHUB_SHA" > "$files/SOURCE"
+      - name: Put them on the branch live
+        if: vars.DEPLOY_WAY != 'ssh'
+        env: {TOKEN: "${{ github.token }}"}
+        run: |
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraheader"
+          GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"; export GIT_CONFIG_VALUE_0
+          origin="https://github.com/$GITHUB_REPOSITORY.git"
+          if [ "$(git ls-remote "$origin" refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "::notice::main has a newer commit, which will be released instead"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          live="$RUNNER_TEMP/live"
+          git clone -q --depth 1 --branch live "$origin" "$live" 2>/dev/null || git init -q -b live "$live"
+          rsync -a --delete --exclude=/.git "$RUNNER_TEMP/files/" "$live/"
+          cd "$live"; git add -A --force
+          if git diff --cached --quiet; then echo "Already released"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Release $GITHUB_SHA"
+          git push -q "$origin" live
+      - name: Send them over SSH
+        if: vars.DEPLOY_WAY == 'ssh'
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          KNOWN_HOST: ${{ vars.DEPLOY_KNOWN_HOST }}
+        run: |
+          umask 077; echo "$KEY" > "$RUNNER_TEMP/key"; echo "$KNOWN_HOST" > "$RUNNER_TEMP/known"
+          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
+          tar -C "$RUNNER_TEMP/files" -cf - . | ssh -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known" "sqube-push@$HOST" "$APP $GITHUB_SHA"
+      - name: Wait until the server says it is live
+        if: env.SKIP != '1'
+        run: |
+          want=${GITHUB_SHA::12}
+          for _ in $(seq 50); do
+            now=$(curl -fsS -m 10 "https://sqube.in/deploys.json?$RANDOM" | jq -c --arg a "$APP" '.[$a]' || true)
+            [ "$(jq -r .version <<< "${now:-null}")" = "$want" ] && { echo "Live: $want"; exit 0; }
+            [ "$(jq -r .failed <<< "${now:-null}")" = "$want" ] && { echo "::error::The server refused $want or it was not healthy. The old release is still live."; exit 1; }
+            sleep 8
+          done
+          echo "::error::The server did not report $want in time"; exit 1
