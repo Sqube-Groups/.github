@@ -1,0 +1,38 @@
+# Makes the tag and the release on GitHub from the top entry of CHANGELOG.md, once per version:
+#
+#   ## 1.2.0 - 2026-12-28
+#   What changed, for the people who use it.
+#
+# "## Unreleased" on top, or a version that has its tag already, changes nothing.
+name: Version
+
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {contents: write}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          entry = re.search(r"^## (.+?)\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          version = entry and re.match(r"\[?v?(\d+\.\d+\.\d+)\]?(?!\S)", entry[1])
+          if not version:
+              raise SystemExit(print("The top entry has no version yet"))
+          if not entry[2].strip():
+              raise SystemExit("::error::The top entry of CHANGELOG.md says nothing")
+          tag, repo = f"v{version[1]}", os.environ["GITHUB_REPOSITORY"]
+          if subprocess.run(["gh", "api", f"repos/{repo}/git/ref/tags/{tag}"], capture_output=True).returncode == 0:
+              raise SystemExit(print(f"{tag} exists already"))
+          subprocess.run(["gh", "release", "create", tag, "--repo", repo, "--target", os.environ["GITHUB_SHA"], "--title", tag, "--notes-file", "-"],
+                         input=entry[2].strip().encode(), check=True)
+          PY
