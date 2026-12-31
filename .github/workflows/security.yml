@@ -10,7 +10,7 @@ permissions: {}
 
 jobs:
   scan:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER || 'ubuntu-24.04' }} # our own machine when it is switched on, see runners/ in sqube-infra
     timeout-minutes: 10
     permissions: {contents: read}
     steps:

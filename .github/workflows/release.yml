@@ -18,7 +18,7 @@ jobs:
   release:
     # Merging is the approval: only what the owner merged or pushed goes live
     if: github.actor == 'ShreenidhiHD' && github.triggering_actor == 'ShreenidhiHD'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RUNNER || 'ubuntu-24.04' }} # our own machine when it is switched on, see runners/ in sqube-infra
     timeout-minutes: 15
     permissions: {contents: write}
     env:
